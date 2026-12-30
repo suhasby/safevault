@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SafeVault</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--paper:#fbfcff;--ink:#17204a;--blue:#2b45c4;--on:#fff;--line:#cdd5f3;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--paper:#121833;--ink:#e4e9ff;--blue:#9fb0ff;--on:#121833;--line:#303a6b;color-scheme:dark}}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:var(--paper);color:var(--ink);font:16px/1.6 "IBM Plex Mono",ui-monospace,monospace}
+[hidden]{display:none!important}
+a{color:var(--blue)}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#home{max-width:40rem;margin:auto;padding:20vh 1.5rem}
+h1{font-size:2rem;margin-bottom:.5rem}
+form{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin-top:2rem;border-bottom:3px solid var(--blue);padding-bottom:.5rem}
+input{flex:1;min-width:8rem;font:inherit;background:none;border:0;color:inherit}
+button{font:inherit;background:var(--blue);color:var(--on);border:0;padding:.4rem 1rem;cursor:pointer}
+#pad{height:100%;display:flex;flex-direction:column}
+header{display:flex;gap:1rem;justify-content:space-between;padding:.6rem 1rem;border-bottom:1px solid var(--line)}
+#title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+textarea{flex:1;width:100%;resize:none;border:0;padding:1rem;background:none;color:inherit;font:inherit}
+textarea:focus-visible{outline-offset:-2px}
+</style>
+</head>
+<body>
+<main id="home" hidden>
+  <h1>SafeVault</h1>
+  <p>Pick an address, type, and open the same address anywhere. Anyone who knows it can read and edit it.</p>
+  <form id="go">
+    <label for="name" id="host"></label>
+    <input id="name" placeholder="my-notes" required maxlength="200" autocapitalize="off">
+    <button>Open pad</button>
+  </form>
+</main>
+<div id="pad" hidden>
+  <header><span><a href="/">SafeVault</a> <span id="title"></span></span><span id="status" role="status">Loading</span></header>
+  <textarea id="text" aria-label="Pad text" disabled maxlength="200000"></textarea>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let name = location.pathname.replace(/^\/+|\/+$/g, '');
+try { name = decodeURIComponent(name); } catch {}
+name = name.toLowerCase();
+
+if (!name) {
+  $('home').hidden = false;
+  $('host').textContent = location.host + '/';
+  $('go').onsubmit = e => {
+    e.preventDefault();
+    const n = $('name').value.trim().replace(/^\/+/, '');
+    if (n) location.href = '/' + n.split('/').map(encodeURIComponent).join('/');
+  };
+} else startPad();
+
+function startPad() {
+  const area = $('text'), status = t => $('status').textContent = t;
+  let base = '', version = 0, saving = false, loaded = false, timer;
+  $('pad').hidden = false;
+  $('title').textContent = '/' + name;
+  document.title = '/' + name + ' - SafeVault';
+
+  // Replace the text while keeping the cursor in a sensible place.
+  function show(next) {
+    const old = area.value;
+    if (old === next) return;
+    let { selectionStart: a, selectionEnd: b } = area, i = 0;
+    while (i < old.length && old[i] === next[i]) i++;
+    const move = p => p > i ? Math.max(i, p + next.length - old.length) : p;
+    const top = area.scrollTop;
+    area.value = next;
+    area.setSelectionRange(move(a), move(b));
+    area.scrollTop = top;
+  }
+  const later = ms => { clearTimeout(timer); timer = setTimeout(save, ms); };
+
+  async function save() {
+    if (saving || area.value === base) return;
+    saving = true;
+    const sent = area.value;
+    try {
+      const r = await fetch('/api/pad', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, base, content: sent }) });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error);
+      version = d.version;
+      if (area.value === sent) { show(d.content); base = d.content; status('Saved'); }
+      else { base = sent; later(300); }
+    } catch (e) {
+      status('Not saved, retrying');
+      later(3000);
+    }
+    saving = false;
+  }
+
+  async function pull() {
+    try {
+      if (!saving && area.value === base) {
+        const r = await fetch('/api/pad?name=' + encodeURIComponent(name));
+        if (!r.ok) throw new Error();
+        const d = await r.json();
+        if (!saving && area.value === base && d.version >= version) {
+          show(d.content); base = d.content; version = d.version;
+          if (!loaded) { loaded = true; area.disabled = false; area.focus(); }
+          status('Saved');
+        }
+      }
+    } catch { status('Offline, retrying'); }
+    setTimeout(pull, document.hidden ? 10000 : 2000);
+  }
+  area.oninput = () => { status('Saving'); later(600); };
+  onbeforeunload = e => { if (area.value !== base) e.preventDefault(); };
+  pull();
+}
+</script>
+</body>
+</html>
